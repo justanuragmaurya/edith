@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import shlex
+import os
 import signal
 import uuid
 from typing import AsyncIterator
@@ -33,12 +33,14 @@ class CLIAdapter:
             )
         else:
             cmd = ctx.task.strip()
+            shell_exec = "/bin/bash" if os.path.exists("/bin/bash") else None
             proc = await asyncio.create_subprocess_shell(
                 cmd,
                 cwd=ctx.worktree_path,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                executable=shell_exec,
                 limit=STREAM_READER_LIMIT,
             )
         self._procs[ctx.agent_id] = proc
@@ -79,12 +81,12 @@ class CLIAdapter:
                     break
                 text = line.decode("utf-8", errors="replace").rstrip("\n")
                 last_lines.append(text)
-                if len(last_lines) > 20:
+                if len(last_lines) > 80:
                     last_lines.pop(0)
                 yield AdapterEvent(type="agent.output", text=text, payload={"line": text})
 
             code = await proc.wait()
-            summary = "\n".join(last_lines[-5:]) if last_lines else f"Exited with code {code}"
+            summary = "\n".join(last_lines)[:2000] if last_lines else f"Exited with code {code}"
             if code == 0:
                 yield AdapterEvent(
                     type="agent.finished",

@@ -286,6 +286,9 @@ class BrainService:
         self._announcer = Announcer(mode=self.mode)
         self._history: list[dict[str, Any]] = []
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._chat_lock = asyncio.Lock()
+        self._chat_started_agents: set[str] = set()
+        self._followup_retries: int = 0
 
     def set_mode(self, mode: str) -> str:
         normalized = mode.strip().lower()
@@ -296,7 +299,7 @@ class BrainService:
         return self.mode
 
     async def handle_event(self, ev: EventRecord) -> str | None:
-        """Turn key agent/approval lifecycle events into proactive EDITH chat pings."""
+        """Turn key agent/approval lifecycle events into proactive EDITH pings & follow-ups."""
         if ev.type not in {"agent.finished", "agent.failed", "approval.requested"}:
             return None
 
@@ -305,6 +308,68 @@ class BrainService:
             agent = await self._db.get_agent(ev.agent_id)
             if agent:
                 payload["name"] = agent.name
+
+        # Wait for any in-flight /api/chat turn to finish so completion pings never arrive before EDITH's ack
+        async with self._chat_lock:
+            await asyncio.sleep(0.05)
+
+            agent_id = ev.agent_id
+            from_chat = bool(agent_id and agent_id in self._chat_started_agents)
+            if from_chat and agent_id:
+                self._chat_started_agents.discard(agent_id)
+
+            # If EDITH started this agent during chat, wake up the Brain to fulfill promised follow-ups
+            # (e.g. putting the agent's results onto the canvas or summarizing them cleanly).
+            if (
+                from_chat
+                and ev.type in {"agent.finished", "agent.failed"}
+                and self._config.llm.api_key
+            ):
+                agent_rec = await self._db.get_agent(agent_id) if agent_id else None
+                agent_name = payload.get("name") or (agent_rec.name if agent_rec else agent_id)
+                agent_kind = agent_rec.kind if agent_rec else "agent"
+                raw_out = (
+                    (agent_rec.last_output if agent_rec and agent_rec.last_output else "")
+                    or str(payload.get("summary") or payload.get("error") or "")
+                ).strip()
+                clipped = raw_out[:3000]
+                outcome = "finished successfully" if ev.type == "agent.finished" else "failed"
+                retry_rule = (
+                    "You may retry ONCE with a fixed command/agent if needed."
+                    if ev.type == "agent.failed" and self._followup_retries < 1
+                    else "Do NOT start another agent right now; just report or show what you have."
+                )
+                followup_prompt = (
+                    f"[Agent update] Agent '{agent_name}' ({agent_kind}) {outcome}.\n"
+                    f"Output:\n{clipped or '(no output)'}\n\n"
+                    "Fulfill any promised follow-up from the user's request right now (for example, "
+                    "call `show_on_canvas` if they asked to put the summary on the canvas), then give "
+                    f"a concise 1-2 sentence spoken update. {retry_rule}"
+                )
+                try:
+                    resp = await self._run_chat_locked(
+                        followup_prompt,
+                        max_iterations=3,
+                        allow_start_agent=(ev.type == "agent.failed" and self._followup_retries < 1),
+                        is_followup=True,
+                    )
+                    if self._bus is not None:
+                        await self._bus.emit(
+                            "chat.assistant",
+                            {
+                                "text": resp.reply,
+                                "tools": resp.tool_calls,
+                                "event_type": ev.type,
+                                "agent_id": agent_id,
+                                "agent_name": agent_name,
+                                "summary": clipped[:220],
+                            },
+                            agent_id=agent_id,
+                            persist=False,
+                        )
+                    return resp.reply
+                except Exception as exc:
+                    logger.warning("Brain follow-up failed on %s (%s); falling back to announcer: %s", agent_name, ev.type, exc)
 
         lead = self._announcer.format_event(ev.type, payload)
         if not lead:
@@ -398,10 +463,22 @@ class BrainService:
                 tool_calls=[],
             )
 
+        async with self._chat_lock:
+            self._followup_retries = 0
+            return await self._run_chat_locked(user_message, max_iterations=4)
+
+    async def _run_chat_locked(
+        self,
+        user_message: str,
+        *,
+        max_iterations: int = 4,
+        allow_start_agent: bool = True,
+        is_followup: bool = False,
+    ) -> ChatResponse:
         turn_messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
         executed_tools: list[dict[str, Any]] = []
 
-        for _ in range(5):
+        for _ in range(max_iterations):
             live_context = await self._build_live_context()
             system_prompt = build_system_prompt(
                 self._config, mode=self.mode, live_context=live_context
@@ -428,7 +505,14 @@ class BrainService:
                     args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                 except json.JSONDecodeError:
                     args = {}
-                result = await self._execute_tool(fn, args)
+                if fn == "start_agent" and not allow_start_agent:
+                    result = {"ok": False, "error": "Retry limit reached; report current result to the user instead."}
+                else:
+                    result = await self._execute_tool(fn, args)
+                    if fn == "start_agent" and result.get("ok") and result.get("agent_id"):
+                        self._chat_started_agents.add(str(result["agent_id"]))
+                        if is_followup:
+                            self._followup_retries += 1
                 executed_tools.append({"name": fn, "args": args, "result": result})
                 serialized = json.dumps(result)
                 if len(serialized) > 3500:

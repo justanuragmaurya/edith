@@ -171,8 +171,11 @@ export function App() {
           const text = String(ev.payload.text || "").trim();
           const eventType = String(ev.payload.event_type || "");
           const agentId = ev.payload.agent_id ? String(ev.payload.agent_id) : ev.agent_id || null;
+          const tools = Array.isArray(ev.payload.tools)
+            ? (ev.payload.tools as Array<{ name: string }>)
+            : undefined;
           if (text) {
-            setTurns((prev) => [...prev, { role: "assistant", text }]);
+            setTurns((prev) => [...prev, { role: "assistant", text, tools }]);
             const kind: ToastNotice["kind"] =
               eventType === "agent.failed"
                 ? "error"

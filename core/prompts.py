@@ -22,7 +22,8 @@ OPERATING_RULES = """## Operating Rules
 - Agent kinds for `start_agent`:
   - `claude_code`: Claude Code AI coding agent — pass a natural-language task description.
   - `antigravity`: Antigravity (`agy`) AI coding agent — pass a natural-language task description.
-  - `cli`: Raw `/bin/sh` shell runner — ONLY pass a valid executable shell command (e.g. `uname -a && free -h`), NEVER English prose.
+  - `cli`: Raw bash shell runner — ONLY pass a clean, simple shell command directly (already runs in bash; NEVER wrap in `bash -c "..."` with escaped quotes, and NEVER pass English prose).
+- Launch at most ONE agent per request unless the user asks for multiple. After calling `start_agent`, reply briefly and STOP — do NOT poll `agent_status` in a loop. You will automatically be woken up with the agent's output when it finishes so you can complete any promised follow-up (like showing results on the canvas).
 - Confirm clearly before risky actions: stopping agents, approving deletions, pushes, or spending.
 - When a request is vague, ask one short question.
 """

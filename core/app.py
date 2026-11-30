@@ -56,16 +56,32 @@ def create_app(
     registry = TaskRegistry(cfg, db, bus, approvals, adapter_map)
     canvas = CanvasService(db, bus, cfg.resolve_path(cfg.canvas.dir), cfg.canvas)
     writer = CanvasWriter(cfg.canvas.writer)
-    brain = BrainService(cfg, db, registry, approvals, canvas, writer)
+    brain = BrainService(cfg, db, registry, approvals, canvas, writer, bus=bus)
     bg_tasks: set[asyncio.Task[Any]] = set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await db.connect()
+        event_queue = bus.subscribe()
+
+        async def _announce_loop() -> None:
+            try:
+                while True:
+                    ev = await event_queue.get()
+                    try:
+                        await brain.handle_event(ev)
+                    except Exception:
+                        logger.exception("Error announcing event %s", ev.type)
+            except asyncio.CancelledError:
+                pass
+
+        announcer_task = asyncio.create_task(_announce_loop(), name="edith-announcer")
         logger.info("EDITH Core ready (brain=%s, mode=%s)", cfg.llm.model, brain.mode)
         try:
             yield
         finally:
+            announcer_task.cancel()
+            bus.unsubscribe(event_queue)
             await registry.stop_all()
             await db.close()
 

@@ -317,3 +317,26 @@ def test_default_app_registers_all_agent_adapters(tmp_path: Path):
     assert "cli" in adapters
     assert "claude_code" in adapters
     assert "antigravity" in adapters
+
+
+def test_agent_completion_emits_proactive_chat_ping(tmp_path: Path):
+    cfg = AppConfig(
+        core=CoreConfig(db_path=str(tmp_path / "ping.db")),
+        canvas=CanvasConfig(dir=str(tmp_path / "canvas")),
+    )
+    app = create_app(config=cfg, adapters={"fake": FakeAdapter(lines=["done!"])})
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            r = client.post("/api/agents", json={"kind": "fake", "task": "build app", "name": "builder"})
+            assert r.status_code == 201
+
+            seen_chat_ping = None
+            for _ in range(15):
+                ev = ws.receive_json()
+                if ev.get("type") == "chat.assistant":
+                    seen_chat_ping = ev
+                    break
+            assert seen_chat_ping is not None
+            assert "builder" in seen_chat_ping["payload"]["text"]
+            assert seen_chat_ping["payload"]["event_type"] == "agent.finished"

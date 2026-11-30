@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  Bell,
+  BellRing,
   Check,
+  CheckCircle2,
   ExternalLink,
   OctagonX,
   Play,
@@ -48,6 +51,41 @@ const STATUS_PRIORITY: Record<string, number> = {
   stopped: 6,
 };
 
+interface ToastNotice {
+  id: string;
+  text: string;
+  kind: "success" | "error" | "warning";
+  agentId?: string | null;
+}
+
+function playPingSound(kind: "success" | "error" | "warning") {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = kind === "success" ? [587.33, 880] : kind === "error" ? [330, 246.94] : [523.25, 659.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.09, now + i * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.26);
+    });
+    window.setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 600);
+  } catch {
+    // Ignore autoplay / audio context restrictions
+  }
+}
+
 export function App() {
   const isCanvasOnly = window.location.pathname.startsWith("/canvas");
 
@@ -62,6 +100,10 @@ export function App() {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [chatSending, setChatSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [notifPerm, setNotifPerm] = useState<string>(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported"
+  );
 
   // Start agent form
   const [agentKind, setAgentKind] = useState("claude_code");
@@ -121,6 +163,38 @@ export function App() {
         } else if (ev.type.startsWith("approval.")) {
           const ap = await apiGet<ApprovalRecord[]>("/api/approvals?pending=true");
           setApprovals(ap);
+        } else if (ev.type === "chat.assistant") {
+          const text = String(ev.payload.text || "").trim();
+          const eventType = String(ev.payload.event_type || "");
+          const agentId = ev.payload.agent_id ? String(ev.payload.agent_id) : ev.agent_id || null;
+          if (text) {
+            setTurns((prev) => [...prev, { role: "assistant", text }]);
+            const kind: ToastNotice["kind"] =
+              eventType === "agent.failed"
+                ? "error"
+                : eventType === "approval.requested"
+                ? "warning"
+                : "success";
+            const toastId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            setToasts((prev) => [...prev.slice(-3), { id: toastId, text, kind, agentId }]);
+            window.setTimeout(() => {
+              setToasts((prev) => prev.filter((t) => t.id !== toastId));
+            }, 9000);
+            playPingSound(kind);
+            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+              const title =
+                kind === "error"
+                  ? "EDITH — Agent Failed"
+                  : kind === "warning"
+                  ? "EDITH — Approval Needed"
+                  : "EDITH — Agent Finished";
+              try {
+                new Notification(title, { body: text });
+              } catch {
+                // ignore notification errors
+              }
+            }
+          }
         } else if (ev.type === "persona.changed") {
           setHealth((h) => (h ? { ...h, mode: String(ev.payload.mode) } : h));
         } else if (ev.type === "canvas.open") {
@@ -355,6 +429,16 @@ export function App() {
     }
   }
 
+  async function handleEnableNotifications() {
+    if (typeof Notification === "undefined") return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+    } catch {
+      // ignore
+    }
+  }
+
   async function handleChat(text: string) {
     setTurns((prev) => [...prev, { role: "user", text }]);
     setChatSending(true);
@@ -406,6 +490,56 @@ export function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+      {/* Floating completion/alert toasts */}
+      {toasts.length > 0 && (
+        <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              onClick={() => {
+                if (t.agentId) setSelectedAgentId(t.agentId);
+                setToasts((prev) => prev.filter((x) => x.id !== t.id));
+              }}
+              className={`pointer-events-auto cursor-pointer flex items-start gap-2.5 p-3 rounded-xl border shadow-xl backdrop-blur text-xs transition ${
+                t.kind === "error"
+                  ? "bg-red-950/95 border-red-500/50 text-red-100"
+                  : t.kind === "warning"
+                  ? "bg-amber-950/95 border-amber-500/50 text-amber-100"
+                  : "bg-slate-900/95 border-emerald-500/50 text-slate-100"
+              }`}
+            >
+              {t.kind === "error" ? (
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              ) : t.kind === "warning" ? (
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1 min-w-0">
+                <p className="font-semibold text-[11px] uppercase tracking-wide opacity-80">
+                  {t.kind === "error"
+                    ? "Agent Failed"
+                    : t.kind === "warning"
+                    ? "Approval Needed"
+                    : "Agent Finished"}
+                </p>
+                <p className="mt-0.5 leading-snug break-words">{t.text}</p>
+              </div>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                }}
+                className="p-0.5 rounded hover:bg-white/10 opacity-70 hover:opacity-100"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Header */}
       <header className="flex items-center justify-between px-5 py-3 border-b border-slate-800 bg-slate-900/80 backdrop-blur">
         <div className="flex items-center gap-3">
@@ -429,6 +563,29 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-3">
+          {notifPerm !== "unsupported" && (
+            <button
+              onClick={handleEnableNotifications}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition ${
+                notifPerm === "granted"
+                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                  : "bg-slate-800 hover:bg-slate-700 text-slate-300"
+              }`}
+              title={
+                notifPerm === "granted"
+                  ? "Desktop notifications enabled"
+                  : "Enable desktop notifications when agents finish"
+              }
+            >
+              {notifPerm === "granted" ? (
+                <BellRing className="w-3.5 h-3.5" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" />
+              )}
+              {notifPerm === "granted" ? "Alerts On" : "Enable Alerts"}
+            </button>
+          )}
+
           <select
             value={health?.mode || "edith"}
             onChange={(e) => handlePersonaChange(e.target.value)}

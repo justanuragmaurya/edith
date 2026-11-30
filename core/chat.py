@@ -13,10 +13,12 @@ from core.approvals import ApprovalGate
 from core.canvas import CanvasService
 from core.config import AppConfig
 from core.db import Database
-from core.models import AgentCreate, CanvasKind, ChatResponse
+from core.events import EventBus
+from core.models import AgentCreate, CanvasKind, ChatResponse, EventRecord
 from core.prompts import VALID_MODES, build_system_prompt
 from core.registry import TaskRegistry
 from core.writer import CanvasWriter
+from voice.announcer import Announcer
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +273,7 @@ class BrainService:
         approvals: ApprovalGate,
         canvas: CanvasService,
         writer: CanvasWriter,
+        bus: EventBus | None = None,
     ) -> None:
         self._config = config
         self._db = db
@@ -278,7 +281,9 @@ class BrainService:
         self._approvals = approvals
         self._canvas = canvas
         self._writer = writer
+        self._bus = bus
         self.mode: str = config.persona.mode
+        self._announcer = Announcer(mode=self.mode)
         self._history: list[dict[str, Any]] = []
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
@@ -287,7 +292,51 @@ class BrainService:
         if normalized not in VALID_MODES:
             raise ValueError(f"Unknown mode {mode!r}. Choose from: {', '.join(VALID_MODES)}")
         self.mode = normalized
+        self._announcer.mode = normalized
         return self.mode
+
+    async def handle_event(self, ev: EventRecord) -> str | None:
+        """Turn key agent/approval lifecycle events into proactive EDITH chat pings."""
+        if ev.type not in {"agent.finished", "agent.failed", "approval.requested"}:
+            return None
+
+        payload = dict(ev.payload or {})
+        if ev.type == "approval.requested" and "name" not in payload and ev.agent_id:
+            agent = await self._db.get_agent(ev.agent_id)
+            if agent:
+                payload["name"] = agent.name
+
+        lead = self._announcer.format_event(ev.type, payload)
+        if not lead:
+            return None
+
+        detail = ""
+        if ev.type == "agent.finished":
+            raw = str(payload.get("summary") or "").strip()
+            if raw:
+                first_line = " ".join(raw.splitlines()).strip()
+                detail = first_line[:220] + ("..." if len(first_line) > 220 else "")
+        elif ev.type == "agent.failed":
+            raw = str(payload.get("error") or "").strip()
+            if raw:
+                first_line = " ".join(raw.splitlines()).strip()
+                detail = first_line[:220] + ("..." if len(first_line) > 220 else "")
+
+        text = f"{lead} {detail}".strip() if detail else lead
+        if self._bus is not None:
+            await self._bus.emit(
+                "chat.assistant",
+                {
+                    "text": text,
+                    "event_type": ev.type,
+                    "agent_id": ev.agent_id,
+                    "agent_name": payload.get("name") or ev.agent_id,
+                    "summary": detail,
+                },
+                agent_id=ev.agent_id,
+                persist=False,
+            )
+        return text
 
     def _trim_history(self, max_messages: int = 40) -> None:
         """Trim history while never breaking an assistant(tool_calls) -> tool message sequence."""
@@ -325,6 +374,12 @@ class BrainService:
             lines.append(f"Active agents ({len(active)}): {summary}")
         else:
             lines.append(f"Active agents: 0 (total recorded: {len(agents)}).")
+        recent_done = [a for a in agents if a.status.value in {"done", "failed"}][:3]
+        if recent_done:
+            lines.append("Recent finished/failed agents:")
+            for a in recent_done:
+                snippet = " ".join((a.last_output or "").splitlines()).strip()[:140]
+                lines.append(f"- {a.name} ({a.kind}, {a.status.value}): {snippet}")
         return "\n".join(lines)
 
     async def chat(self, user_message: str, focused_doc_id: str | None = None) -> ChatResponse:

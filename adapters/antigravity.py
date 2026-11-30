@@ -71,7 +71,15 @@ def _extract_agy_text(data: dict[str, Any]) -> list[str]:
                 tool_name = su.get("tool_name") or su.get("name") or step_type
                 state = su.get("state") or ""
                 if state in {"ACTIVE", "RUNNING"}:
-                    lines.append(f"[{tool_name}]")
+                    tool_info = su.get("tool_info")
+                    params = tool_info.get("parameters") if isinstance(tool_info, dict) else None
+                    if isinstance(params, dict) and params:
+                        summary = json.dumps(params, ensure_ascii=False)
+                        if len(summary) > 160:
+                            summary = summary[:157] + "..."
+                        lines.append(f"[tool:{tool_name}] {summary}")
+                    else:
+                        lines.append(f"[tool:{tool_name}]")
     elif event in {"assistant", "message", "delta", "text", "response"}:
         for key in ("text", "delta", "content", "message"):
             val = data.get(key)
@@ -109,6 +117,7 @@ class AntigravityAdapter:
             )
 
         mode = os.environ.get("EDITH_AGY_MODE", "accept-edits")
+        skip_perms = os.environ.get("EDITH_AGY_SKIP_PERMISSIONS", "1").lower() not in {"0", "false", "no"}
         cmd = [
             agy_bin,
             "-p",
@@ -118,6 +127,8 @@ class AntigravityAdapter:
             "--mode",
             mode,
         ]
+        if skip_perms:
+            cmd.append("--dangerously-skip-permissions")
         if ctx.session_id and not ctx.session_id.startswith("agy-pending-"):
             cmd.extend(["--conversation", ctx.session_id])
 

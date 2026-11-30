@@ -1,0 +1,110 @@
+llm:                                   # fast brain: any OpenAI-compatible chat endpoint
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY
+  model: qwen/qwen3.8-27b
+  fallback_model: openai/gpt-oss-120b  # used when tool calls fail or for harder requests
+  temperature: 0.4
+  max_completion_tokens: 1024
+  extra: {}                            # passed straight into the request
+
+stt:                                   # any OpenAI-compatible /audio/transcriptions endpoint
+  base_url: http://127.0.0.1:8890/v1   # local whisper-server
+  api_key: local                       # ignored by the server; the client needs a value
+  model: whisper-large-v3-turbo        # ignored by whisper-server (it uses the loaded file)
+  language: en
+
+tts:                                   # any OpenAI-compatible /audio/speech endpoint
+  base_url: http://127.0.0.1:8880/v1
+  api_key: local
+  model: chatterbox-turbo              # or chatterbox-multilingual
+  voice: alloy
+
+tts_server:
+  engine: turbo                        # turbo | multilingual
+  device: auto                         # auto | cuda | cpu   (ROCm shows up as "cuda")
+  voices:
+    alloy: tts_server/voices/me_10s.wav
+
+canvas:
+  writer:                              # writes long documents and pages: any OpenAI-compatible endpoint
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    model: openai/gpt-oss-120b
+    max_completion_tokens: 8000
+  dir: data/canvas
+  html_preview_interval_ms: 250
+  html_script_hosts:
+    - https://cdn.jsdelivr.net
+    - https://cdnjs.cloudflare.com
+  html_network: false
+
+memory:                                # mem0, all storage local
+  user_id: me
+  llm:
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    model: openai/gpt-oss-20b
+  embedder:
+    provider: fastembed
+    model: BAAI/bge-small-en-v1.5
+  vector_store:
+    provider: qdrant
+    path: data/qdrant
+    collection: memories
+  history_db_path: data/mem0_history.db
+  search_top_k: 5
+  lookup_budget_ms: 150
+  auto_capture: true
+
+vision:
+  base_url: https://api.groq.com/openai/v1
+  api_key_env: GROQ_API_KEY
+  model: qwen/qwen3.8-27b
+  max_image_edge: 1280
+  coordinates: normalized_1000
+
+screen:
+  allow_actions: false
+  confirm_each_action: true
+  max_steps: 15
+  capture_blocklist:
+    - 1Password
+    - Bitwarden
+    - KeePass
+    - Bank
+  action_allowlist_apps: []
+
+hotkeys:
+  talk_hold: ctrl+alt
+  emergency_stop: ctrl+alt+esc
+
+persona:
+  name: EDITH
+  call_me: ""
+  mode: edith                          # edith | steady | easy | straight | reflective
+  humour: more                         # off | light | more
+  paralinguistic_tags: rare            # off | rare
+  agent_characters: true
+
+wakeword:
+  enabled: true
+  model: hey_edith
+  fallback_model: hey_jarvis
+  threshold: 0.5
+  follow_up_seconds: 8
+
+audio:
+  in_sample_rate: 16000
+  out_sample_rate: 24000
+  mute_while_speaking: true
+
+core:
+  host: 127.0.0.1
+  port: 8000
+  db_path: data/orchestrator.db
+  agents_md: AGENTS.md
+  workspaces_root: ~/agent-workspaces
+  max_parallel_agents: 4
+  default_task_budget_usd: 2.00
+  default_task_timeout_min: 45
+  approval_timeout_sec: 300

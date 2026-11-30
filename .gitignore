@@ -1,0 +1,21 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local data
+.env
+data/
+tts_server/voices/*.wav
+wakeword/*.onnx
+
+# Node / web
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# OS / editors
+.DS_Store
+*.log
+session_handoff.md

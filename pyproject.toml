@@ -1,0 +1,47 @@
+[project]
+name = "edith"
+version = "0.1.0"
+description = "EDITH — Voice-first personal assistant and coding agent orchestrator"
+readme = "plan.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.28.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "aiosqlite>=0.20.0",
+    "pyyaml>=6.0.2",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+voice = [
+    "pipecat-ai[openai,silero,local,local-smart-turn]==1.17.0",
+    "onnxruntime>=1.19.0",
+]
+memory = [
+    "mem0ai[nlp]==2.2.1",
+    "fastembed>=0.4.0",
+]
+agents = [
+    "mcp>=1.2.0",
+    "claude-agent-sdk>=0.1.0",
+]
+desktop = [
+    "mss>=9.0.1",
+    "pillow>=11.0.0",
+    "pynput>=1.7.7",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]

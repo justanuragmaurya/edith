@@ -157,9 +157,13 @@ export function App() {
               ...prev,
               [ev.agent_id!]: [...(prev[ev.agent_id!] || []).slice(-200), line],
             }));
+            setAgents((prev) =>
+              prev.map((a) => (a.id === ev.agent_id ? { ...a, last_output: line.slice(0, 2000) } : a))
+            );
+          } else {
+            const ag = await apiGet<AgentRecord[]>("/api/agents");
+            setAgents(ag);
           }
-          const ag = await apiGet<AgentRecord[]>("/api/agents");
-          setAgents(ag);
         } else if (ev.type.startsWith("approval.")) {
           const ap = await apiGet<ApprovalRecord[]>("/api/approvals?pending=true");
           setApprovals(ap);
@@ -450,9 +454,17 @@ export function App() {
       setTurns((prev) => [...prev, { role: "assistant", text: res.reply, tools: res.tool_calls }]);
       if (res.mode) setHealth((h) => (h ? { ...h, mode: res.mode } : h));
     } catch (err) {
+      let msg = String(err);
+      try {
+        const raw = err instanceof Error ? err.message : msg;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.detail === "string") msg = parsed.detail;
+      } catch {
+        // keep raw message
+      }
       setTurns((prev) => [
         ...prev,
-        { role: "assistant", text: `Error talking to Core: ${String(err)}` },
+        { role: "assistant", text: `Couldn't complete that request: ${msg}` },
       ]);
     } finally {
       setChatSending(false);

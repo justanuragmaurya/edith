@@ -430,11 +430,14 @@ class BrainService:
                     args = {}
                 result = await self._execute_tool(fn, args)
                 executed_tools.append({"name": fn, "args": args, "result": result})
+                serialized = json.dumps(result)
+                if len(serialized) > 3500:
+                    serialized = serialized[:3450] + '..." [truncated]}'
                 turn_messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": json.dumps(result),
+                        "content": serialized,
                     }
                 )
 
@@ -455,6 +458,7 @@ class BrainService:
             models_to_try.append(self._config.llm.fallback_model)
 
         last_err: Exception | None = None
+        last_status: int | None = None
         async with httpx.AsyncClient(timeout=60.0) as client:
             for model in models_to_try:
                 body: dict[str, Any] = {
@@ -466,19 +470,46 @@ class BrainService:
                     "max_completion_tokens": self._config.llm.max_completion_tokens,
                     **self._config.llm.extra,
                 }
-                try:
-                    resp = await client.post(url, headers=headers, json=body)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    msg = data["choices"][0]["message"]
-                    if not msg.get("tool_calls") and not (msg.get("content") or "").strip():
-                        logger.warning("Model %s returned empty content with no tool calls; retrying fallback", model)
-                        last_err = RuntimeError(f"Empty response from {model}")
-                        continue
-                    return msg
-                except Exception as exc:
-                    logger.warning("LLM call failed on model %s: %s", model, exc)
-                    last_err = exc
+                for attempt in range(2):
+                    try:
+                        resp = await client.post(url, headers=headers, json=body)
+                        if resp.status_code in {429, 503} and attempt == 0:
+                            retry_hdr = resp.headers.get("retry-after")
+                            try:
+                                delay = min(max(float(retry_hdr), 1.0), 6.0) if retry_hdr else 2.5
+                            except ValueError:
+                                delay = 2.5
+                            logger.warning(
+                                "Model %s returned %s; retrying in %.1fs",
+                                model,
+                                resp.status_code,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        resp.raise_for_status()
+                        data = resp.json()
+                        msg = data["choices"][0]["message"]
+                        if not msg.get("tool_calls") and not (msg.get("content") or "").strip():
+                            logger.warning(
+                                "Model %s returned empty content with no tool calls; trying fallback",
+                                model,
+                            )
+                            last_err = RuntimeError(f"Empty response from {model}")
+                            break
+                        return msg
+                    except httpx.HTTPStatusError as exc:
+                        last_status = exc.response.status_code
+                        logger.warning("LLM call failed on model %s (%s): %s", model, last_status, exc)
+                        last_err = exc
+                        break
+                    except Exception as exc:
+                        logger.warning("LLM call failed on model %s: %s", model, exc)
+                        last_err = exc
+                        break
+
+        if last_status == 429:
+            raise RuntimeError("Rate limit hit (429 Too Many Requests) on Groq. Please wait a few seconds and try again.")
         raise RuntimeError(f"All configured LLM models failed: {last_err}")
 
     async def _execute_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:

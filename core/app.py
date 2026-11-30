@@ -317,8 +317,12 @@ def create_app(
     # --- Chat & Briefing & Kill Switch ---
     @app.post("/api/chat")
     async def chat_endpoint(body: ChatRequest):
-        resp = await brain.chat(body.message, focused_doc_id=body.focused_doc_id)
-        return resp.model_dump()
+        try:
+            resp = await brain.chat(body.message, focused_doc_id=body.focused_doc_id)
+            return resp.model_dump()
+        except RuntimeError as exc:
+            status = 429 if "429" in str(exc) else 502
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
 
     @app.get("/api/briefing")
     async def briefing():

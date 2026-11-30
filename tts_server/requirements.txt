@@ -1,0 +1,6 @@
+# Install inside your ROCm/CUDA tts_env (e.g. cb_env)
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pyyaml>=6.0.2
+numpy>=1.26.0
+# chatterbox-tts==0.1.7 (install with --no-deps per plan.md)
